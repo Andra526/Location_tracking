@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ultimate Tracker Pro + Google Hybrid</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; margin: 0; padding: 0; background: #121212; color: white; }
+        .info-panel { display: flex; justify-content: space-around; background: #1f1f1f; padding: 12px; border-bottom: 2px solid #28a745; position: sticky; top: 0; z-index: 1001; }
+        .stat-box { text-align: center; flex: 1; }
+        .stat-value { font-size: 18px; font-weight: bold; color: #28a745; display: block; }
+        .stat-label { font-size: 9px; color: #888; text-transform: uppercase; letter-spacing: 1px; }
+
+        #signalStatus { font-weight: bold; transition: 0.3s; }
+        .signal-online { color: #28a745; }
+        .signal-offline { color: #dc3545; animation: blinker 1s linear infinite; }
+        @keyframes blinker { 50% { opacity: 0; } }
+
+        #map { height: 60vh; width: 100%; }
+        .container { padding: 15px; display: flex; flex-direction: column; align-items: center; }
+        .card { background: #1f1f1f; padding: 15px; border-radius: 20px; box-shadow: 0 8px 25px rgba(0,0,0,0.5); width: 100%; max-width: 480px; border: 1px solid #333; }
+        
+        .btn-group { display: flex; gap: 10px; margin-bottom: 10px; }
+        button { flex: 1; color: white; border: none; padding: 15px; border-radius: 12px; cursor: pointer; font-size: 14px; font-weight: bold; }
+        #startBtn { background: #28a745; }
+        #resetBtn { background: #444; flex: 0.3; }
+
+        .history-list-container { text-align: left; max-height: 120px; overflow-y: auto; background: #0e0e0e; border-radius: 10px; padding: 10px; border: 1px solid #222; margin-top: 10px; }
+        .history-item { font-size: 10px; padding: 5px 0; border-bottom: 1px solid #1a1a1a; color: #bbb; display: flex; justify-content: space-between; }
+        
+        /* Custom style untuk control layer agar pas di tema gelap */
+        .leaflet-control-layers { background: #1f1f1f !important; color: white !important; border: none !important; border-radius: 8px !important; }
+    </style>
+</head>
+<body>
+
+    <div class="info-panel">
+        <div class="stat-box">
+            <span class="stat-value" id="signalStatus">MENUNGGU...</span>
+            <span class="stat-label">STATUS SINYAL</span>
+        </div>
+        <div class="stat-box">
+            <span class="stat-value" id="speedDisplay">0</span>
+            <span class="stat-label">KM/H</span>
+        </div>
+        <div class="stat-box">
+            <span class="stat-value" id="timeDisplay">--:--</span>
+            <span class="stat-label">TERAKHIR AKTIF</span>
+        </div>
+    </div>
+
+    <div id="map"></div>
+
+    <div class="container">
+        <div class="card">
+            <div class="btn-group">
+                <button id="startBtn">🚀 MULAI TRACKING</button>
+                <button id="resetBtn">RESET</button>
+            </div>
+            
+            <div class="history-list-container">
+                <div id="logList">
+                    <div style="color:#444; font-size:11px; text-align:center;">Log perjalanan akan muncul di sini...</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getDatabase, ref, set, onValue, push, remove } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+        import "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+
+        // Firebase Config
+        const firebaseConfig = {
+            apiKey: "AIzaSyAtbF5iK9Jw9Chy2_UITaoJB5r1BYKF1Tg",
+            authDomain: "location-1b38f.firebaseapp.com",
+            projectId: "location-1b38f",
+            storageBucket: "location-1b38f.firebasestorage.app",
+            messagingSenderId: "698153491454",
+            appId: "1:698153491454:web:14746d552a71d74a953eaf",
+            measurementId: "G-V9BMN8VLLG",
+            databaseURL: "https://location-1b38f-default-rtdb.asia-southeast1.firebasedatabase.app"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+        const liveRef = ref(db, 'tracking/live');
+        const historyRef = ref(db, 'tracking/history');
+
+        // --- SETUP LAYERS MAP (GOOGLE MAPS) ---
+        
+        // 1. Google Maps Satelit + Nama Gang (Hybrid)
+        const googleHybrid = L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+            maxZoom: 20,
+            subdomains:['mt0','mt1','mt2','mt3'],
+            attribution: '© Google Maps'
+        });
+
+        // 2. Google Maps Peta Standar (Roadmap)
+        const googleRoads = L.tileLayer('https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', {
+            maxZoom: 20,
+            subdomains:['mt0','mt1','mt2','mt3'],
+            attribution: '© Google Maps'
+        });
+
+        // Inisialisasi Map (Default pakai Google Hybrid agar nama gang muncul)
+        const map = L.map('map', {
+            center: [-6.8667, 109.1333],
+            zoom: 17,
+            layers: [googleHybrid]
+        });
+
+        const baseMaps = {
+            "Satelit + Gang": googleHybrid,
+            "Peta Standar": googleRoads
+        };
+        L.control.layers(baseMaps).addTo(map);
+
+        let marker = L.marker([-6.8667, 109.1333]).addTo(map);
+        let pathHistory = L.polyline([], {color: '#00ff00', weight: 4}).addTo(map);
+
+        let lastUpdateTimestamp = 0;
+        let lastSendTime = 0;
+
+        // --- Fitur Anti Layar Mati ---
+        let wakeLock = null;
+        async function requestWakeLock() {
+            try {
+                if ('wakeLock' in navigator) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                }
+            } catch (err) { console.log("WakeLock gagal"); }
+        }
+
+        // --- Cek Sinyal ---
+        setInterval(() => {
+            if (lastUpdateTimestamp === 0) return;
+            const diff = (Date.now() - lastUpdateTimestamp) / 1000;
+            const signalEl = document.getElementById('signalStatus');
+            if (diff > 30) {
+                signalEl.innerText = "OFFLINE";
+                signalEl.className = "stat-value signal-offline";
+            } else {
+                signalEl.innerText = "ONLINE";
+                signalEl.className = "stat-value signal-online";
+            }
+        }, 5000);
+
+        // --- Kirim Data ---
+        document.getElementById('startBtn').addEventListener('click', async () => {
+            if (navigator.geolocation) {
+                await requestWakeLock();
+                document.getElementById('startBtn').innerText = "📡 SEDANG MELACAK...";
+                document.getElementById('startBtn').style.background = "#555";
+                
+                navigator.geolocation.watchPosition((pos) => {
+                    const now = Date.now();
+                    if (now - lastSendTime > 3000) { 
+                        const data = {
+                            lat: pos.coords.latitude,
+                            lng: pos.coords.longitude,
+                            speed: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0,
+                            time: new Date().toLocaleTimeString('id-ID', { hour12: false }),
+                            timestamp: now
+                        };
+                        set(liveRef, data);
+                        push(historyRef, data);
+                        lastSendTime = now;
+                    }
+                }, (err) => alert("GPS Gagal! Aktifkan lokasi HP."), { enableHighAccuracy: true });
+            }
+        });
+
+        // --- Pantau Data ---
+        onValue(liveRef, (snapshot) => {
+            const data = snapshot.val();
+            if (data) {
+                const pos = [data.lat, data.lng];
+                marker.setLatLng(pos);
+                map.panTo(pos);
+                document.getElementById('speedDisplay').innerText = data.speed;
+                document.getElementById('timeDisplay').innerText = data.time;
+                lastUpdateTimestamp = data.timestamp;
+            }
+        });
+
+        onValue(historyRef, (snapshot) => {
+            const historyData = snapshot.val();
+            if (historyData) {
+                const entries = Object.values(historyData);
+                document.getElementById('logList').innerHTML = entries.slice(-10).reverse().map(item => `
+                    <div class="history-item">
+                        <span>🕒 ${item.time}</span> 
+                        <span>📍 ${item.lat.toFixed(5)}, ${item.lng.toFixed(5)} (${item.speed} km/h)</span>
+                    </div>
+                `).join('');
+                pathHistory.setLatLngs(entries.map(item => [item.lat, item.lng]));
+            }
+        });
+
+        document.getElementById('resetBtn').onclick = () => confirm("Hapus riwayat?") && remove(historyRef) && location.reload();
+    </script>
+</body>
+</html>
